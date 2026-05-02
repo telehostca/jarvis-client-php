@@ -75,6 +75,12 @@ class JarvisManager
     /**
      * Build the full Jarvis health payload.
      *
+     * Status priority:
+     *   - 'down'     : metrics defined and ALL of them returned errors (app cannot
+     *                  compute its own state — total breakdown). HTTP 503.
+     *   - 'degraded' : at least one alert with severity 'critical'. HTTP 200.
+     *   - 'healthy'  : default. HTTP 200.
+     *
      * @return array<string, mixed>
      */
     public function buildPayload(): array
@@ -87,15 +93,45 @@ class JarvisManager
             fn ($a) => is_array($a) && ($a['severity'] ?? '') === 'critical'
         );
 
+        $allMetricsFailed = ! empty($this->metrics)
+            && collect($metrics)->every(
+                fn ($v) => is_array($v) && array_key_exists('error', $v)
+            );
+
+        $status = match (true) {
+            $allMetricsFailed => 'down',
+            $hasCriticalAlert => 'degraded',
+            default => 'healthy',
+        };
+
         return [
-            'app' => $this->appName ?? config('app.name', 'Unknown'),
-            'version' => config('jarvis.app_version', '1.0'),
+            'app' => $this->appName ?? $this->readConfig('app.name', 'Unknown'),
+            'version' => $this->readConfig('jarvis.app_version', '1.0'),
             'timestamp' => Carbon::now()->toIso8601String(),
-            'status' => $hasCriticalAlert ? 'degraded' : 'healthy',
+            'status' => $status,
             'metrics' => $metrics,
             'alerts' => $alerts,
             'custom' => $custom,
         ];
+    }
+
+    /**
+     * Defensively read a Laravel config key. Returns $default when the Laravel
+     * container is not booted (e.g. during framework-less unit tests) or when
+     * the config helper is unavailable. In production with Laravel, behaves
+     * exactly like calling config() directly.
+     */
+    protected function readConfig(string $key, string $default): string
+    {
+        if (! function_exists('config')) {
+            return $default;
+        }
+        try {
+            $value = config($key, $default);
+            return is_scalar($value) ? (string) $value : $default;
+        } catch (\Throwable) {
+            return $default;
+        }
     }
 
     /**

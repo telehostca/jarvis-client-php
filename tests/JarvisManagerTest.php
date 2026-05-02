@@ -84,4 +84,57 @@ class JarvisManagerTest extends TestCase
         $this->assertCount(1, $payload['alerts']);
         $this->assertEquals(['version' => '1.0'], $payload['custom']['meta']);
     }
+
+    public function test_status_down_when_all_metrics_fail(): void
+    {
+        $manager = new JarvisManager(
+            metrics: [
+                'a' => fn () => throw new \RuntimeException('boom 1'),
+                'b' => fn () => throw new \RuntimeException('boom 2'),
+            ]
+        );
+
+        $payload = $manager->buildPayload();
+
+        $this->assertEquals('down', $payload['status']);
+    }
+
+    public function test_status_not_down_when_only_some_metrics_fail(): void
+    {
+        $manager = new JarvisManager(
+            metrics: [
+                'ok' => fn () => 42,
+                'fails' => fn () => throw new \RuntimeException('partial'),
+            ]
+        );
+
+        $payload = $manager->buildPayload();
+
+        $this->assertEquals('healthy', $payload['status']);
+    }
+
+    public function test_status_healthy_when_no_metrics_defined(): void
+    {
+        $manager = new JarvisManager();
+
+        $payload = $manager->buildPayload();
+
+        $this->assertEquals('healthy', $payload['status']);
+    }
+
+    public function test_down_takes_priority_over_critical_alert(): void
+    {
+        $manager = new JarvisManager(
+            metrics: [
+                'a' => fn () => throw new \RuntimeException('all dead'),
+            ],
+            alerts: [
+                'crit' => fn () => ['severity' => 'critical', 'message' => 'fire'],
+            ]
+        );
+
+        $payload = $manager->buildPayload();
+
+        $this->assertEquals('down', $payload['status']);
+    }
 }
